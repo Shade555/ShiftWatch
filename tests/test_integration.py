@@ -4,6 +4,7 @@ import httpx
 import pytest
 from pydantic import ValidationError
 
+from app.change import apply_change
 from app.ingestion import KPI
 from app.jobs import process
 from app.store import read_json, writer_lock, Rules
@@ -129,3 +130,46 @@ def test_broken_worker_does_not_publish(dataset, tmp_path, rules, monkeypatch):
     assert read_json(root / "status.json")["state"] == "failed"
     assert not (root / "published.json").exists()
     assert process("run", root, dataset, rules)["answers"]["A1"] == 6
+
+
+def test_change_request_applies_late_rows_and_three_interval_rule(dataset, tmp_path, rules):
+    root = tmp_path / "r"
+    # Give SITE-1 a two-slot outage (slots 2, 3) plus a reset, so 3-interval drops the incident.
+    write_csv(
+        dataset / "kpi_5min.csv",
+        KPI,
+        [
+            sample(1, 0, counter=100, prb=10, avail=300),
+            sample(2, 1, counter=300, avail=300),
+            sample(3, 2, counter=300, avail=0),
+            sample(4, 3, counter=300, avail=0),
+        ],
+    )
+    original = process("run", root, dataset, rules)
+    assert original["answers"]["A2"] == "0.00" and original["answers"]["A3"] == 1
+    orig_digest = clean_digest(root / original["db"])
+
+    late = dataset / "kpi_late.csv"
+    write_csv(
+        late,
+        KPI,
+        [
+            # Higher seq replaces slot 1 counter (causing a reset before slot 2 -> 6.00 GB total),
+            # and SITE-2 gains a 3-slot outage while SITE-1's 2-slot outage no longer triggers.
+            sample(10, 1, counter=2_000_000_100, avail=300),
+            sample(11, 4, counter=4_000_000_100, avail=300),
+            sample(12, 0, "SITE-2", counter=0, avail=0),
+            sample(13, 1, "SITE-2", counter=0, avail=0),
+            sample(14, 2, "SITE-2", counter=0, avail=0),
+        ],
+    )
+    changed = apply_change(root, late)
+    assert clean_digest(root / original["db"]) == orig_digest
+    assert changed["original_id"] == original["id"]
+    assert changed["answers"]["A1"] == 4 and changed["answers"]["A3"] == 1
+    assert changed["answers"]["A6"] == "6.00" and changed["answers"]["A7"] == 1
+    assert changed["current"]["A1"] == 8
+    assert verify(dataset, root)["change_verified"]["A6"] == "6.00"
+    # Running apply_change again branches from original rather than double-counting late rows.
+    again = apply_change(root, late)
+    assert again["current"]["A1"] == 8 and again["answers"] == changed["answers"]

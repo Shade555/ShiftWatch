@@ -16,36 +16,42 @@ from .ingestion import ingest
 from .store import START, STEP, database, event, publish, read_json
 
 
-def verify(folder, root):
-    ref = read_json(root / "published.json")
-    if not ref:
-        raise ValueError("No published snapshot")
-    report = read_json(root / (ref["id"] + ".json"))
+def checked_totals(db, minimum):
+    traffic = db.execute("""WITH samples AS (
+      SELECT counter,lag(counter) OVER(PARTITION BY cell_id ORDER BY slot) prev FROM readings)
+      SELECT sum(CASE WHEN prev IS NULL THEN 0 WHEN counter<prev THEN counter
+        ELSE counter-prev END) FROM samples""").fetchone()[0]
+    # Date islands from the difference between slot and ordinal. A running prior
+    # maximum then splits site islands even when one sector contains another.
+    site_counts = dict(
+        db.execute("""WITH down AS (
+      SELECT site, cell_id, slot,slot-row_number() OVER(PARTITION BY cell_id ORDER BY slot) island
+      FROM readings JOIN cells USING(cell_id) WHERE avail=0 AND (retired IS NULL OR slot<retired)
+    ), spans AS (SELECT site,cell_id,min(slot) a,max(slot)+1 z FROM down GROUP BY site,cell_id,island
+      HAVING count(*)>=?), ordered AS (SELECT *,max(z) OVER(PARTITION BY site ORDER BY a,z,cell_id
+      ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prior_end FROM spans),
+    groups_ AS (SELECT *,sum(CASE WHEN prior_end IS NULL OR a>=prior_end THEN 1 ELSE 0 END)
+      OVER(PARTITION BY site ORDER BY a,z,cell_id) grp FROM ordered),
+    outages AS (SELECT site,min(a)*300 start,max(z)*300 finish FROM groups_ GROUP BY site,grp)
+    SELECT EXISTS(SELECT 1 FROM maintenance m WHERE m.site=o.site AND m.start_sec<=o.start
+    AND o.finish<=m.end_sec),count(*) FROM outages o GROUP BY 1""", (minimum,))
+    )
+    return traffic, site_counts
+
+
+def csv_slots(paths):
     keys = defaultdict(int)
-    with (Path(folder) / "kpi_5min.csv").open(newline="", encoding="utf-8-sig") as f:
-        for r in csv.DictReader(f):
-            interval = int((datetime.fromisoformat(r["ts"]) - START).total_seconds() // STEP)
-            keys[r["cell_id"]] |= 1 << interval
-    with database(root / report["db"], True) as db:
-        traffic = db.execute("""WITH samples AS (
-          SELECT counter,lag(counter) OVER(PARTITION BY cell_id ORDER BY slot) prev FROM readings)
-          SELECT sum(CASE WHEN prev IS NULL THEN 0 WHEN counter<prev THEN counter
-            ELSE counter-prev END) FROM samples""").fetchone()[0]
-        # Date islands from the difference between slot and ordinal. A running prior
-        # maximum then splits site islands even when one sector contains another.
-        site_counts = dict(
-            db.execute("""WITH down AS (
-          SELECT site, cell_id, slot,slot-row_number() OVER(PARTITION BY cell_id ORDER BY slot) island
-          FROM readings JOIN cells USING(cell_id) WHERE avail=0 AND (retired IS NULL OR slot<retired)
-        ), spans AS (SELECT site,cell_id,min(slot) a,max(slot)+1 z FROM down GROUP BY site,cell_id,island
-          HAVING count(*)>=2), ordered AS (SELECT *,max(z) OVER(PARTITION BY site ORDER BY a,z,cell_id
-          ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING) prior_end FROM spans),
-        groups_ AS (SELECT *,sum(CASE WHEN prior_end IS NULL OR a>=prior_end THEN 1 ELSE 0 END)
-          OVER(PARTITION BY site ORDER BY a,z,cell_id) grp FROM ordered),
-        outages AS (SELECT site,min(a)*300 start,max(z)*300 finish FROM groups_ GROUP BY site,grp)
-        SELECT EXISTS(SELECT 1 FROM maintenance m WHERE m.site=o.site AND m.start_sec<=o.start
-        AND o.finish<=m.end_sec),count(*) FROM outages o GROUP BY 1""")
-        )
+    for path in paths:
+        with path.open(newline="", encoding="utf-8-sig") as f:
+            for r in csv.DictReader(f):
+                interval = int((datetime.fromisoformat(r["ts"]) - START).total_seconds() // STEP)
+                keys[r["cell_id"]] |= 1 << interval
+    return sum(x.bit_count() for x in keys.values())
+
+
+def verify_snapshot(db_path, expected, csv_paths, min_intervals):
+    with database(db_path, True) as db:
+        traffic, site_counts = checked_totals(db, min_intervals)
         distribution = db.execute("""SELECT vendor,min(prb),max(prb),count(prb),sum(prb>1),sum(prb IS NULL)
            FROM cells JOIN readings USING(cell_id) GROUP BY vendor ORDER BY vendor""").fetchall()
         # Infer units from each vendor's observed distribution, independently of config.
@@ -55,20 +61,45 @@ def verify(folder, root):
             0
         ]
     calculated = dict(
-        A1=sum(x.bit_count() for x in keys.values()),
+        A1=csv_slots(csv_paths),
         A2=f"{traffic / 1e9:.2f}",
         A3=site_counts.get(0, 0),
         A4=f"{prb:.2f}" if prb is not None else None,
     )
     for key, value in calculated.items():
-        if report["answers"][key] != value:
-            raise ValueError(f"Independent original-rule verification failed on {key}")
+        if expected[key] != value:
+            raise ValueError(f"Independent verification failed on {key}")
     return {
         "verified": calculated,
         "bytes": traffic,
         "planned": site_counts.get(1, 0),
         "vendor_min_max_count_above_one_missing": distribution,
     }
+
+
+def verify(folder, root):
+    ref = read_json(root / "published.json")
+    if not ref:
+        raise ValueError("No published snapshot")
+    report = read_json(root / (ref["id"] + ".json"))
+    folder = Path(folder)
+    if "original_id" in report:
+        original = read_json(root / (report["original_id"] + ".json"))
+        base = verify_snapshot(root / original["db"], report["answers"], [folder / "kpi_5min.csv"], 2)
+        late = folder / "kpi_late.csv"
+        if not late.exists():
+            return base
+        min_intervals = report["configuration"]["incident_min_intervals"]
+        changed = verify_snapshot(
+            root / report["db"], report["current"], [folder / "kpi_5min.csv", late], min_intervals
+        )
+        if (report["answers"]["A6"], report["answers"]["A7"]) != (
+            changed["verified"]["A2"],
+            changed["verified"]["A3"],
+        ):
+            raise ValueError("Independent change verification failed on A6/A7")
+        return {**base, "change_verified": {"A6": report["answers"]["A6"], "A7": report["answers"]["A7"], **changed}}
+    return verify_snapshot(root / report["db"], report["answers"], [folder / "kpi_5min.csv"], 2)
 
 
 def clean_digest(path):

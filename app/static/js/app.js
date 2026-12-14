@@ -206,7 +206,7 @@ function table(headers, rows) {
 }
 const tag = (i) => el("span", "tag " + i.classification.toLowerCase(), i.classification);
 function overview() {
-  const a = r.answers,
+  const a = r.current ?? r.answers,
     planned = r.incidents.length - a.A3,
     sites = new Set(r.cells.map((c) => c.site)).size;
   heading(
