@@ -18,9 +18,9 @@ def main():
         if name in {"run", "ingest", "analyze", "benchmark"}:
             cmd.add_argument("--config", type=Path, default=RULES)
         if name in {"run", "ingest"}:
-            cmd.add_argument("--workers", type=int, choices=range(1,33))
+            cmd.add_argument("--workers", type=int, choices=range(1, 33))
         if name == "benchmark":
-            cmd.add_argument("--repeats", type=int, choices=range(1,11), default=3)
+            cmd.add_argument("--repeats", type=int, choices=range(1, 11), default=3)
         if name in {"run", "serve"}:
             cmd.add_argument("--port", type=int, default=8000)
     args = p.parse_args()
@@ -42,13 +42,16 @@ def main():
             print(json.dumps(read_json(args.runtime / (ref["id"] + ".json"))["answers"], indent=2))
         elif args.command == "benchmark":
             from .verification import benchmark
+
             print(json.dumps(benchmark(args.data_dir, args.runtime, rules, args.repeats), indent=2))
         elif args.command == "verify":
             from .verification import verify
+
             print(json.dumps(verify(args.data_dir, args.runtime), indent=2))
         if args.command in {"serve", "run"}:
             import uvicorn
             from .web import create_app
+
             uvicorn.run(create_app(args.runtime), host="127.0.0.1", port=args.port)
         return 0
     except KeyboardInterrupt:

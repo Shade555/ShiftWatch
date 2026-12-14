@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="theme-color" content="#0b1016" />
+    <title>ShiftWatch · Network operations</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/static/styles.css" />
+    <script defer src="/static/vendor/echarts.min.js"></script>
+    <script type="module" src="/static/js/app.js"></script>
+  </head>
+  <body>
+    <a class="skip" href="#main">Skip to content</a>
+    <aside class="sidebar">
+      <a class="brand" href="#overview"
+        ><span class="brandmark" aria-hidden="true"><i></i><i></i><i></i></span>ShiftWatch</a
+      >
+      <div class="workspace">Network operations</div>
+      <nav aria-label="Console navigation">
+        <a href="#overview" data-icon="▦">Overview</a><a href="#incidents" data-icon="ϟ">Incidents</a
+        ><a href="#network" data-icon="⊞">Cell map</a><a href="#sleeping" data-icon="◒">Sleeping cells</a>
+        <div class="navline"></div>
+        <a href="#pipeline" data-icon="≋">Pipeline health</a
+        ><a href="#answers" data-icon="≡">Assessment answers</a>
+      </nav>
+      <div class="sidebar-foot"><span class="signal"></span> Local console</div>
+    </aside>
+    <div class="shell">
+      <header class="top">
+        <span>Operations console <b>/</b> <strong id="breadcrumb">Overview</strong></span
+        ><span class="top-state" id="top-state">Connecting</span>
+      </header>
+      <main id="main" tabindex="-1">
+        <div id="notice" role="status"></div>
+        <section id="view" aria-live="off"><h1>Opening console…</h1></section>
+      </main>
+    </div>
+    <dialog id="detail" aria-labelledby="detail-title">
+      <div class="dialog-head">
+        <h2 id="detail-title">Evidence</h2>
+        <button id="close-detail" aria-label="Close details">×</button>
+      </div>
+      <div id="detail-body"></div>
+    </dialog>
+  </body>
+</html>

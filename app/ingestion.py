@@ -1,4 +1,5 @@
 """Read bounded batches, validate in child processes and write winning rows in one process."""
+
 import csv
 import hashlib
 import itertools
@@ -55,7 +56,7 @@ def slot(ts):
     return int(sec // STEP)
 
 
-def integer(value, name, maximum=2**63-1):
+def integer(value, name, maximum=2**63 - 1):
     try:
         n = int(value)
     except ValueError as exc:
@@ -67,20 +68,36 @@ def integer(value, name, maximum=2**63-1):
 
 def ist_seconds(value):
     local = datetime.strptime(value, "%Y-%m-%d %H:%M").replace(
-        tzinfo=timezone(timedelta(hours=5, minutes=30)))
+        tzinfo=timezone(timedelta(hours=5, minutes=30))
+    )
     return int((local - START).total_seconds())
 
 
 def metadata(db, folder, rules):
     vendors, sites = {}, set()
     for cid, site, cluster, vendor, band, status, retired in records(folder / "cells.csv", CELLS):
-        if (not re.fullmatch(r"[A-Za-z0-9_-]+", cid) or not cid.startswith(site + "-")
-                or not site or not cluster or vendor not in rules.prb_multipliers
-                or status not in {"active", "decommissioned"}
-                or bool(retired) != (status == "decommissioned")):
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_-]+", cid)
+            or not cid.startswith(site + "-")
+            or not site
+            or not cluster
+            or vendor not in rules.prb_multipliers
+            or status not in {"active", "decommissioned"}
+            or bool(retired) != (status == "decommissioned")
+        ):
             raise ValueError(f"Invalid metadata for {cid}")
-        db.execute("INSERT INTO cells VALUES(?,?,?,?,?,?,?)",
-                   (cid, site, cluster, vendor, integer(band, "band"), status, slot(retired) if retired else None))
+        db.execute(
+            "INSERT INTO cells VALUES(?,?,?,?,?,?,?)",
+            (
+                cid,
+                site,
+                cluster,
+                vendor,
+                integer(band, "band"),
+                status,
+                slot(retired) if retired else None,
+            ),
+        )
         vendors[cid] = vendor
         sites.add(site)
     if not vendors:
@@ -106,11 +123,23 @@ def parse_batch(batch):
             if cid not in VENDORS:
                 raise ValueError("unknown cell")
             raw = float(prb) if prb.strip() else None
-            if raw is not None and not (math.isfinite(raw) and 0 <= raw * FACTORS[VENDORS[cid]] <= 100):
+            if raw is not None and not (
+                math.isfinite(raw) and 0 <= raw * FACTORS[VENDORS[cid]] <= 100
+            ):
                 raise ValueError("PRB outside vendor range")
-            good.append((cid, slot(ts), integer(seq, "sequence"), integer(counter, "counter"), raw,
-                         integer(users, "users"), integer(drops, "drops"), integer(attempts, "attempts"),
-                         integer(avail, "availability", STEP)))
+            good.append(
+                (
+                    cid,
+                    slot(ts),
+                    integer(seq, "sequence"),
+                    integer(counter, "counter"),
+                    raw,
+                    integer(users, "users"),
+                    integer(drops, "drops"),
+                    integer(attempts, "attempts"),
+                    integer(avail, "availability", STEP),
+                )
+            )
         except (ValueError, OverflowError) as exc:
             bad.append({"record": line, "reason": str(exc), "values": row})
     return good, bad, os.getpid()
@@ -124,18 +153,36 @@ def ingest(folder, path, rules, progress):
         with (folder / name).open("rb") as source:
             signatures[name] = hashlib.file_digest(source, "sha256").hexdigest()
     cfg = rules.pipeline
-    metrics = dict(raw=0, valid=0, rejected=0, late=0, workers=cfg.workers,
-                   batch_size=cfg.batch_size, max_pending=cfg.max_pending_batches,
-                   dataset=digest(signatures), files=signatures)
+    metrics = dict(
+        raw=0,
+        valid=0,
+        rejected=0,
+        late=0,
+        workers=cfg.workers,
+        batch_size=cfg.batch_size,
+        max_pending=cfg.max_pending_batches,
+        dataset=digest(signatures),
+        files=signatures,
+    )
     latest = -1
     workers_seen = set()
-    with database(path) as db, path.with_suffix(".quarantine.jsonl").open("w", encoding="utf8") as quarantine:
+    with (
+        database(path) as db,
+        path.with_suffix(".quarantine.jsonl").open("w", encoding="utf8") as quarantine,
+    ):
         db.executescript(SCHEMA)
         vendors = metadata(db, folder, rules)
+        event(
+            "inventory_validated",
+            run_id=path.stem,
+            cells=len(vendors),
+            prb_multipliers=rules.prb_multipliers,
+        )
         rows = enumerate(records(folder / "kpi_5min.csv", KPI), 2)
         batch_number = 0
-        with ProcessPoolExecutor(cfg.workers, initializer=init_worker,
-                                 initargs=(vendors, rules.prb_multipliers)) as pool:
+        with ProcessPoolExecutor(
+            cfg.workers, initializer=init_worker, initargs=(vendors, rules.prb_multipliers)
+        ) as pool:
             pending = deque()
             while True:
                 while len(pending) < cfg.max_pending_batches:
@@ -161,8 +208,15 @@ def ingest(folder, path, rules, progress):
                 metrics["valid"] += len(good)
                 metrics["rejected"] += len(bad)
                 metrics["raw"] += len(good) + len(bad)
-                event("batch_written", level=logging.DEBUG, run_id=path.stem, batch=batch_number,
-                      worker=pid, rows=metrics["raw"], duration_s=time.perf_counter()-started)
+                event(
+                    "batch_written",
+                    level=logging.DEBUG,
+                    run_id=path.stem,
+                    batch=batch_number,
+                    worker=pid,
+                    rows=metrics["raw"],
+                    duration_s=time.perf_counter() - started,
+                )
                 if batch_number % 10 == 1:
                     progress({**metrics, "elapsed": time.perf_counter() - started})
         metrics["clean"] = db.execute("SELECT COUNT(*) FROM readings").fetchone()[0]
@@ -170,7 +224,9 @@ def ingest(folder, path, rules, progress):
         metrics["worker_processes"] = len(workers_seen)
         if metrics["rejected"] or not metrics["clean"]:
             progress(metrics)
-            raise ValueError(f"Incomplete input: {metrics['rejected']} rejected, {metrics['clean']} clean. See quarantine.")
+            raise ValueError(
+                f"Incomplete input: {metrics['rejected']} rejected, {metrics['clean']} clean. See quarantine."
+            )
     metrics["elapsed"] = time.perf_counter() - started
     metrics["rate"] = metrics["raw"] / metrics["elapsed"]
     event("ingestion_complete", run_id=path.stem, **metrics)

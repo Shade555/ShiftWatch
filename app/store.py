@@ -1,4 +1,5 @@
 """Local runtime, configuration and consistent snapshot publication."""
+
 import hashlib
 import json
 import logging
@@ -78,7 +79,7 @@ def publish(path, value):
         except PermissionError:
             if attempt == 3:
                 raise
-            time.sleep(.04 * (attempt + 1))
+            time.sleep(0.04 * (attempt + 1))
 
 
 @contextmanager
@@ -89,9 +90,11 @@ def writer_lock(root):
         try:
             if os.name == "nt":
                 import msvcrt
+
                 msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
             else:
                 import fcntl
+
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError as exc:
             raise RuntimeError("Another pipeline is writing to this runtime") from exc
@@ -100,8 +103,9 @@ def writer_lock(root):
 
 @contextmanager
 def database(path, readonly=False):
-    db = sqlite3.connect(path.resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rwc"),
-                         uri=True, timeout=5)
+    db = sqlite3.connect(
+        path.resolve().as_uri() + ("?mode=ro" if readonly else "?mode=rwc"), uri=True, timeout=5
+    )
     try:
         db.execute("PRAGMA foreign_keys=ON")
         if not readonly:
@@ -114,8 +118,15 @@ def database(path, readonly=False):
 
 class JsonLog(logging.Formatter):
     def format(self, record):
-        return json.dumps({"utc": now(), "level": record.levelname, "component": record.name,
-                           "event": record.getMessage(), **getattr(record, "fields", {})})
+        return json.dumps(
+            {
+                "utc": now(),
+                "level": record.levelname,
+                "component": record.name,
+                "event": record.getMessage(),
+                **getattr(record, "fields", {}),
+            }
+        )
 
 
 def setup_logging():
@@ -124,8 +135,9 @@ def setup_logging():
     log = logging.getLogger("shiftwatch")
     if log.handlers:
         return
-    file = RotatingFileHandler(folder / "operations.log", maxBytes=2_000_000, backupCount=3,
-                               encoding="utf8")
+    file = RotatingFileHandler(
+        folder / "operations.log", maxBytes=2_000_000, backupCount=3, encoding="utf8"
+    )
     file.setFormatter(JsonLog())
     console = logging.StreamHandler()
     console.setLevel(logging.INFO)
