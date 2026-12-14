@@ -1,4 +1,12 @@
-# AI Chat Session — Google Antigravity (ShiftWatch Verification, Change Request & Deployment)
+# AI Chat Sessions — ShiftWatch
+
+- **OpenAI Codex / ChatGPT Windows App:** https://chatgpt.com/s/cx_6b1fa8674474819195642af762e968a3
+- **ChatGPT Web:** https://chatgpt.com/share/6b1fa877-1f74-83ec-ad56-2cb60aaf8fcc
+- **Google Antigravity (Gemini):** Full transcript below
+
+---
+
+# Antigravity Session (Verification, Change Request & Deployment)
 
 ---
 
