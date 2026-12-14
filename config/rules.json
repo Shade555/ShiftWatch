@@ -1,0 +1,8 @@
+{
+  "pipeline": {"workers": 4, "batch_size": 1000, "max_pending_batches": 8},
+  "prb_multipliers": {"ALPHA": 1, "BRAVO": 1, "CHARLIE": 100},
+  "incident_min_intervals": 2,
+  "sleep_min_intervals": 6,
+  "sleep_min_baseline_bytes": 1000000,
+  "sleep_max_ratio": 0.01
+}
